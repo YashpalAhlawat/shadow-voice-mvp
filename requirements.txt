@@ -1,0 +1,6 @@
+mlx>=0.21.0
+mlx-lm>=0.20.0
+mlx-whisper>=0.4.0
+sounddevice>=0.4.6
+numpy>=1.26.0
+scipy>=1.11.0
