@@ -8,3 +8,6 @@ in.wav
 utterance.wav
 *.wav
 *.aiff
+models/
+.pytest_cache/
+*.log
