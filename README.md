@@ -3,12 +3,12 @@
 Shadow is a local, hands-free voice assistant with a small Tkinter UI. Click
 **Start Always On**, say **"Shadow"** followed by a request, and Shadow
 transcribes on-device, answers through deterministic tools or a local LLM, and
-speaks back with macOS `say` — in real time, with barge-in so you can interrupt
-it just by talking.
+speaks back with macOS `say` (or the optional tiny Chotu-TTS neural voice) — in
+real time, with barge-in so you can interrupt it just by talking.
 
 Everything runs locally: `mlx-whisper` for speech recognition, `mlx-lm` for
-chat, macOS `say` for text-to-speech. No API keys, no network calls at runtime
-(after the models are cached on first run).
+chat, macOS `say` (or Chotu-TTS) for text-to-speech. No API keys, no network
+calls at runtime (after the models are cached on first run).
 
 ## Features
 
@@ -26,6 +26,10 @@ chat, macOS `say` for text-to-speech. No API keys, no network calls at runtime
   talk — no LLM load or generation delay on these turns.
 - **Streaming LLM chat** for everything else: sentences are sent to TTS as
   soon as they are ready.
+- **Pluggable TTS**: natural macOS `say` by default; optional tiny
+  [Chotu-TTS v0.3](https://huggingface.co/KingNish/Chotu-TTS-v0.3) backend
+  (~1 MB ONNX, ~5 ms first audio chunk, 8 voices) when you want minimum
+  latency/memory or are off macOS. Select with `SHADOW_TTS_BACKEND`.
 - **Full-duplex barge-in**: start talking while Shadow is speaking and the
   current `say` process is killed immediately, your interrupting command is
   captured from a pre-roll buffer, and answered.
@@ -58,6 +62,11 @@ brew install ffmpeg portaudio
 The first run downloads `mlx-community/whisper-base-mlx` (~150 MB) and, the
 first time you ask a non-tool question, `mlx-community/Llama-3.2-3B-Instruct-4bit`
 (~1.8 GB). Both are cached locally by Hugging Face/MLX.
+
+`requirements.txt` also installs the lightweight Chotu-TTS ONNX stack
+(espeak G2P only — no torch/spacy). On first boot the Chotu model/voice files
+ (~1 MB) are fetched from Hugging Face and cached; `say` always works offline
+without this backend.
 
 ## Run the UI
 
@@ -100,7 +109,7 @@ voice-mvp/
 │   ├── text.py            normalization, wake word, command extraction, TTS chunking
 │   ├── audio.py           memory-bounded energy VAD + WAV helpers
 │   ├── tools.py           time/notes/timers, fast intent routing, canned replies
-│   ├── tts.py             interruptible `say` worker (killable mid-sentence)
+│   ├── tts.py             interruptible `say` worker + optional Chotu-TTS ONNX speaker
 │   ├── agent.py           STT, streaming LLM, conversation history, event log
 │   ├── controller.py      always-on full-duplex state machine
 │   └── ui.py              Tkinter UI
@@ -120,8 +129,13 @@ voice-mvp/
    - canned small talk → instant reply;
    - anything else → lazy-load LLM, stream tokens, split at sentence
      boundaries, and queue TTS chunks immediately.
-5. **TTS thread** runs `say` one chunk at a time. `stop()` kills the running
-   process and clears the queue, so interruption is immediate.
+5. **TTS thread** plays chunks through the configured backend:
+   - `say` (default): one chunk per process; `stop()` kills the running
+     `say` immediately and clears the queue.
+   - `chotu` (optional): streams synthetic audio through a `sounddevice`
+     output stream; `stop()` aborts and closes the stream immediately.
+   In both cases interruption is immediate and the pre-roll replay keeps the
+   start of your interrupting command.
 6. After speaking, a short echo guard runs, then a follow-up window opens
    during which no wake word is needed.
 
@@ -141,11 +155,35 @@ While Shadow speaks, the listener keeps reading mic blocks:
 Because this is level-based (no AEC API is used), very loud speakers or quiet
 voices may need tuning; see tunables below.
 
+## TTS backends
+
+Shadow supports two interchangeable local backends:
+
+| Backend | How to select | Strengths | Tradeoffs |
+| --- | --- | --- | --- |
+| macOS `say` (default) | `SHADOW_TTS_BACKEND=say` or `auto` | Most natural built-in voices, zero model/memory overhead, robust | macOS-only, per-sentence process, no mid-sentence streaming |
+| Chotu-TTS v0.3 | `SHADOW_TTS_BACKEND=chotu` | ~1 MB ONNX model, ~5 ms first chunk, streams audio, CPU-friendly | Smaller/robotic voice; espeak G2P pronunciation quirks; extra optional deps |
+
+`auto` (the default) uses macOS `say` when available and falls back to Chotu
+when `say` is missing. Pick a Chotu voice with `SHADOW_CHOTU_VOICE`
+(`af_heart`, `af_bella`, `af_nicole`, `am_adam`, `am_fenrir`, `am_michael`,
+`bf_emma`, `bm_lewis`).
+
+Measured on Apple Silicon (Chotu-TTS warmup + synthesis):
+
+- model load + primer: ~1.1–1.2 s at boot
+- first audio chunk: **~5 ms**, full 4.1 s sentence synthesized in **~30 ms**
+- Whisper transcribes the synthesized reply intelligibly
+- interruption aborts the active stream in <1 ms
+- verifier peak RSS (without LLM): ~650 MB; with LLM loaded: ~2–2.7 GB
+
 ## Verification
 
 The harness synthesizes speech with macOS `say`, feeds it through the real
 controller/agent/TTS pipeline using a recording `say` shim, and asserts the
-spoken replies, timings, and barge-in behavior.
+spoken replies, timings, and barge-in behavior. It also exercises the optional
+Chotu-TTS backend with a capturing output stream (streaming latency,
+intelligibility via Whisper, clean teardown, and instant stream abort).
 
 ```bash
 source .venv/bin/activate
@@ -159,9 +197,10 @@ Covered scenarios: wake + time fast path, misheard wake + phrasing, garbled
 follow-up, dropped-wake deterministic recovery, wake-only then command, notes
 save/list, 1-second timer announcement, lazy LLM load + streaming joke,
 simulated speaker echo not self-interrupting, barge-in killing TTS mid-reply
-and answering the interrupting command, and real `say` synthesis.
+and answering the interrupting command, real `say` synthesis, and Chotu-TTS
+streaming/interruption.
 
-Last full run on Apple Silicon: **35/35 checks passed** (26 checks in `--no-llm`),
+Last full run on Apple Silicon: **45/45 checks passed** (36 checks in `--no-llm`),
 STT ~55–90 ms, fast-path thinking ~0.3 ms, ~0.8–1.2 s wall from feed to TTS
 completion (mostly synthetic fixture playback), first LLM question (including
 one-time model load) ~2.4–4.5 s, peak RSS ~1.9–2.7 GB with the LLM loaded.
@@ -183,8 +222,13 @@ one-time model load) ~2.4–4.5 s, peak RSS ~1.9–2.7 GB with the LLM loaded.
 | `SHADOW_BARGE_IN_BLOCKS` | `6` | sustained blocks (~180 ms) to interrupt |
 | `SHADOW_BARGE_IN_CALIBRATION_MS` | `360` | active-speech echo calibration |
 | `SHADOW_WAKE_ACK` | `0` | `1` says "Yes?" on wake-only |
+| `SHADOW_TTS_BACKEND` | `auto` | `auto` (prefer `say`) \| `say` \| `chotu` |
 | `SHADOW_TTS_VOICE` | system default | macOS `say` voice name |
 | `SHADOW_TTS_RATE` | `190` | words per minute |
+| `SHADOW_CHOTU_VOICE` | `af_heart` | Chotu-TTS voice |
+| `SHADOW_CHOTU_MODEL` | `int8_mm` | Chotu ONNX model (`int8_mm` \| `int8_all` \| `fp32`) |
+| `SHADOW_TTS_VOLUME` | `1.0` | Chotu playback gain (0–2) |
+| `SHADOW_OUTPUT_DEVICE` | system default | sounddevice output device index (Chotu) |
 | `SHADOW_LOG_DIR` | `voice-mvp/logs` | event log directory |
 | `SHADOW_NOTES_PATH` | `voice-mvp/notes.jsonl` | notes file |
 
@@ -208,7 +252,7 @@ All settings live in `shadow/config.py`.
 ## Notes
 
 - Logs (`logs/*.jsonl`) and notes (`notes.jsonl`) are gitignored.
-- `verify_e2e.py` uses macOS `say`, `afconvert`, and `ffmpeg`-free WAV I/O.
+- `verify_e2e.py` uses macOS `say`, `afconvert`, and pure-Python WAV I/O.
 - Wake word selection was benchmarked against a synthesized corpus across
   voices: `whisper-base-mlx` without an initial prompt gave the best
   recall/false-positive tradeoff; prompting was rejected because it produced

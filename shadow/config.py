@@ -78,3 +78,13 @@ BARGE_IN_PREROLL_BLOCKS = 22  # ~660 ms kept so the command is not clipped
 # Memory: load the 3B chat model only when a non-tool question needs it.
 PRELOAD_LLM = os.getenv("SHADOW_PRELOAD_LLM", "0") == "1"
 AUDIO_QUEUE_MAX_BLOCKS = 400  # ~12 s of audio; bounded so it can never grow
+
+# TTS backend:
+#   auto  -> prefer macOS `say` (natural voice), fall back to Chotu-TTS
+#   chotu -> Chotu-TTS v0.3 (tiny 0.95 MB ONNX model, ~5 ms first chunk)
+#   say   -> force macOS `say`
+TTS_BACKEND = os.getenv("SHADOW_TTS_BACKEND", "auto")
+CHOTU_VOICE = os.getenv("SHADOW_CHOTU_VOICE", "af_heart")
+CHOTU_ONNX_MODEL = os.getenv("SHADOW_CHOTU_MODEL", "int8_mm")  # int8_mm | int8_all | fp32
+TTS_VOLUME = _env_float("SHADOW_TTS_VOLUME", 1.0)
+OUTPUT_DEVICE = os.getenv("SHADOW_OUTPUT_DEVICE") or None

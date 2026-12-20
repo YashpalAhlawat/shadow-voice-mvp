@@ -37,10 +37,10 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from shadow.audio import read_wav_int16, stream_blocks  # noqa: E402
+from shadow.audio import read_wav_int16, stream_blocks, write_wav_int16  # noqa: E402
 from shadow.config import BLOCK_SIZE, SAMPLE_RATE  # noqa: E402
 from shadow.controller import LISTENING, SPEAKING, ShadowController  # noqa: E402
-from shadow.tts import TTSSpeaker  # noqa: E402
+from shadow.tts import ChotuSpeaker, TTSSpeaker, make_speaker  # noqa: E402
 
 FAKE_SAY_SRC = r'''#!/usr/bin/env python3
 import json, os, signal, sys, time
@@ -514,6 +514,137 @@ def run_suite(tmp: Path, include_llm: bool = True, keep: bool = False) -> int:
         if real_ok:
             res.check("real say synthesis produces audio", True, f"{aiff.stat().st_size} bytes")
         res.check("no TTS subprocess errors", not h.tts_errors, "; ".join(h.tts_errors))
+
+        # ---- 10) Chotu-TTS v0.3 neural backend (optional, default when installed) ----
+        print("\n[scenario] Chotu-TTS v0.3 neural TTS backend (streaming + abort)")
+        if not ChotuSpeaker.available():
+            res.check("Chotu-TTS backend available", True, "not installed - macOS say fallback")
+        else:
+            class _FakeOutputStream:
+                def __init__(self, delay: float = 0.0) -> None:
+                    self.delay = delay
+                    self.writes: list[np.ndarray] = []
+                    self.times: list[float] = []
+                    self.lock = threading.Lock()
+                    self.started = False
+                    self.stopped = False
+                    self.aborted = False
+                    self.closed = False
+
+                def start(self) -> None:
+                    self.started = True
+
+                def write(self, data: Any) -> None:
+                    if self.aborted or self.closed:
+                        return
+                    if self.delay:
+                        time.sleep(self.delay)
+                    if self.aborted or self.closed:
+                        return
+                    with self.lock:
+                        self.writes.append(np.asarray(data, dtype=np.float32).reshape(-1).copy())
+                        self.times.append(time.perf_counter())
+
+                def stop(self) -> None:
+                    self.stopped = True
+
+                def abort(self) -> None:
+                    self.aborted = True
+
+                def close(self) -> None:
+                    self.closed = True
+
+            streams: list[_FakeOutputStream] = []
+            delay = [0.0]
+            errors: list[str] = []
+
+            def factory() -> _FakeOutputStream:
+                stream = _FakeOutputStream(delay[0])
+                streams.append(stream)
+                return stream
+
+            spk = ChotuSpeaker(voice="af_heart", output_factory=factory, on_error=errors.append)
+            try:
+                warm_ms = spk.warmup()
+                res.check("Chotu-TTS loads + primes tiny ONNX model",
+                          0 <= warm_ms < 15000, f"{warm_ms:.0f} ms ({type(spk).__name__})")
+
+                t0 = time.perf_counter()
+                drained = spk.speak_blocking("It's 10:45 AM on Monday, December 21.", timeout=10.0)
+                wait_ms = (time.perf_counter() - t0) * 1000.0
+                out = streams[-1]
+                with out.lock:
+                    chunks = list(out.writes)
+                    first_ms = (out.times[0] - t0) * 1000.0 if out.times else -1.0
+                audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+                dur = audio.size / ChotuSpeaker.SAMPLE_RATE
+                peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+                res.check("Chotu-TTS streams non-silent audio faster than realtime",
+                          drained and dur > 1.0 and peak > 0.05 and wait_ms < dur * 1000.0,
+                          f"dur={dur:.2f}s synth={wait_ms:.0f}ms peak={peak:.2f}")
+                res.check("Chotu-TTS first audio chunk is fast",
+                          0.0 <= first_ms < 500.0, f"first_chunk={first_ms:.1f}ms")
+                res.check("Chotu-TTS uses/tears down output stream cleanly",
+                          out.started and out.stopped and out.closed,
+                          f"started={out.started} stopped={out.stopped} closed={out.closed}")
+
+                wav = tmp / "chotu_reply.wav"
+                write_wav_int16(wav, (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2"),
+                                ChotuSpeaker.SAMPLE_RATE)
+                heard = h.controller.agent.transcribe(read_wav_int16(wav)[0])
+                res.check("Whisper transcribes Chotu-TTS speech intelligibly",
+                          bool(re.search(r"10|time|monday", heard, re.I)), heard)
+                timings.append(
+                    f"chotu tts: warm={warm_ms:.0f}ms first_chunk={first_ms:.1f}ms "
+                    f"synth={wait_ms:.0f}ms for {dur:.2f}s audio"
+                )
+
+                # Interrupt a long utterance mid-stream with a deliberately slow sink.
+                delay[0] = 0.03
+                long_text = (
+                    "I can tell you the time, take and list notes, set timers, and just chat "
+                    "with you. This is a longer reply so we can interrupt it in the middle."
+                )
+                before_streams = len(streams)
+                spk.speak(long_text)
+                started_ok = h.wait_until(
+                    lambda: len(streams) > before_streams and bool(streams[-1].writes),
+                    timeout=3.0,
+                )
+                active = streams[-1]
+                with active.lock:
+                    at_interrupt = len(active.writes)
+                t_stop = time.perf_counter()
+                spk.stop()
+                stop_ms = (time.perf_counter() - t_stop) * 1000.0
+                time.sleep(0.12)
+                with active.lock:
+                    after = len(active.writes)
+                res.check("Chotu-TTS interruption aborts the active stream",
+                          started_ok and active.aborted and after == at_interrupt,
+                          f"writes {at_interrupt}->{after}, aborted={active.aborted}")
+                res.check("Chotu-TTS stop returns immediately", stop_ms < 250.0, f"{stop_ms:.1f} ms")
+                res.check("no Chotu-TTS errors", not errors, "; ".join(errors))
+
+                import shadow.tts as tts_mod
+                previous = tts_mod.TTS_BACKEND
+                selected_say = selected_chotu = None
+                try:
+                    tts_mod.TTS_BACKEND = "auto"
+                    selected_say = make_speaker(on_error=errors.append)
+                    res.check("auto TTS backend prefers macOS say when available",
+                              isinstance(selected_say, TTSSpeaker), type(selected_say).__name__)
+                    tts_mod.TTS_BACKEND = "chotu"
+                    selected_chotu = make_speaker(on_error=errors.append)
+                    res.check("SHADOW_TTS_BACKEND=chotu selects ChotuSpeaker",
+                              isinstance(selected_chotu, ChotuSpeaker), type(selected_chotu).__name__)
+                finally:
+                    tts_mod.TTS_BACKEND = previous
+                    for selected in (selected_say, selected_chotu):
+                        if selected is not None:
+                            selected.close()
+            finally:
+                spk.close()
 
     except Exception as exc:
         import traceback

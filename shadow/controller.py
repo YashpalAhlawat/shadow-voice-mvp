@@ -57,7 +57,7 @@ from .config import (
 )
 from .text import contains_wake_word, extract_command_after_wake, normalize_text, wake_match
 from .tools import route_tool
-from .tts import TTSSpeaker
+from .tts import TTSSpeaker, make_speaker
 
 STOPPED = "stopped"
 LISTENING = "listening"
@@ -125,10 +125,8 @@ class ShadowController:
             events_path=events_path,
             whisper_model=whisper_model,
         )
-        self.tts = tts or TTSSpeaker(
-            say_bin=TTS_BIN,
-            voice=TTS_VOICE,
-            rate=TTS_RATE,
+        self._tts_injected = tts is not None
+        self.tts = tts or make_speaker(
             on_error=lambda msg: self._emit("log", f"[error] {msg}"),
         )
 
@@ -555,14 +553,39 @@ class ShadowController:
             self._emit("log", f"[error] STT load failed: {exc}")
             return
         self._stt_ready = True
+        self._emit("mode", "Mode: stopped")
+        self._emit("log", f"[system] STT warmup {stt_ms:.0f} ms")
+
+        warmup = getattr(self.tts, "warmup", None)
+        if callable(warmup):
+            self._emit("status", "Warming up voice...")
+            try:
+                tts_ms = warmup()
+                self._emit(
+                    "log",
+                    f"[system] TTS warmup {tts_ms:.0f} ms ({type(self.tts).__name__})",
+                )
+            except Exception as exc:
+                self._emit("log", f"[error] TTS warmup failed: {exc}")
+                if not self._tts_injected:
+                    try:
+                        self.tts.close()
+                    except Exception:
+                        pass
+                    self.tts = TTSSpeaker(
+                        say_bin=TTS_BIN,
+                        voice=TTS_VOICE,
+                        rate=TTS_RATE,
+                        on_error=lambda msg: self._emit("log", f"[error] {msg}"),
+                    )
+                    self._emit("log", "[system] TTS fell back to macOS say")
+
         self._ready_event.set()
         self._emit("ready", True)
         self._emit(
             "status",
             f"Speech recognition ready ({stt_ms:.0f} ms). Click 'Start Always On'.",
         )
-        self._emit("mode", "Mode: stopped")
-        self._emit("log", f"[system] STT warmup {stt_ms:.0f} ms")
 
         if self.preload_llm:
             try:

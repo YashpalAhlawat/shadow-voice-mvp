@@ -4,3 +4,12 @@ mlx-whisper>=0.4.0
 sounddevice>=0.4.6
 numpy>=1.26.0
 scipy>=1.11.0
+
+# Optional tiny neural TTS backend (Chotu-TTS v0.3, ~1 MB ONNX).
+# Used automatically when installed; otherwise Shadow falls back to macOS `say`.
+# Only espeak G2P is needed, so the heavy torch/spacy extras are not required.
+chotu-tts>=0.3.0
+onnxruntime>=1.18.0
+misaki>=0.9.0
+phonemizer-fork>=3.3.0
+espeakng-loader>=0.2.0
