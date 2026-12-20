@@ -63,7 +63,11 @@ FOLLOW_UP_WINDOW_MS = 6000  # allow follow-up without wake word after reply
 WAKE_ACK_ENABLED = False  # skip 'Yes?' for faster turn-taking
 
 WAKE_WORD = "shadow"
-WAKE_ALIASES = ["shadow", "shado", "shadou", "shallow", "chadow", "shadoe"]  # light mishear tolerance
+WAKE_ALIASES = [
+    "shadow", "shado", "shadou", "shallow", "chadow", "shadoe",
+    "seto", "shadho", "shaddo", "shadoh", "sado", "shadda", "shadoo",
+    "shada", "shadaw", "shadha", "chedo", "sharrow",
+]  # light mishear tolerance for Whisper variants
 
 SYSTEM_PROMPT = """You are Shadow, a helpful voice assistant having a real-time spoken conversation.
 Be concise, natural, and conversational (1-3 short sentences). No markdown.
@@ -114,6 +118,10 @@ def contains_wake_word(text: str) -> bool:
     # common STT variants
     if "hey shadow" in n:
         return True
+    # fuzzy: first token or any token sounds like shadow (handles Seto/Shadho/etc.)
+    for tok in n.split():
+        if _sounds_like_shadow(tok):
+            return True
     return False
 
 
@@ -121,16 +129,15 @@ def extract_command_after_wake(text: str) -> str:
     """Return command text after wake word, or empty string if wake-only."""
     raw = text.strip()
     n = normalize_text(raw)
-    # remove common leading phrases
+    # remove common leading phrases (include common mishearings)
+    alias_pat = "|".join(re.escape(a) for a in WAKE_ALIASES)
     patterns = [
-        r"^(?:hey\s+)?shadow\s*[,:\-]?\s*",
-        r"^(?:hi|hello|ok|okay)\s+shadow\s*[,:\-]?\s*",
+        rf"^(?:hey\s+)?(?:{alias_pat})\s*[,\:\-]?\s*",
+        rf"^(?:hi|hello|ok|okay)\s+(?:{alias_pat})\s*[,\:\-]?\s*",
     ]
     for pat in patterns:
         m = re.search(pat, n)
         if m:
-            # Map back to original-ish by removing same number of leading chars roughly
-            # easier: rebuild from normalized by cutting prefix
             remainder = n[m.end():].strip()
             return remainder
     # fallback: if wake word appears later, take text after it
@@ -139,7 +146,28 @@ def extract_command_after_wake(text: str) -> str:
         if idx != -1:
             remainder = n[idx + len(alias):].strip(" ,:-")
             return remainder
+    # final fallback: if first token is close to "shadow", drop it
+    parts = n.split(" ", 1)
+    if parts and _sounds_like_shadow(parts[0]):
+        return parts[1].strip() if len(parts) > 1 else ""
     return ""
+
+
+def _sounds_like_shadow(token: str) -> bool:
+    t = normalize_text(token).replace("'", "")
+    if not t:
+        return False
+    if t in WAKE_ALIASES:
+        return True
+    # common real word that is NOT the wake word
+    if t in {"set", "said", "sad", "shed", "chat", "shall", "shut", "shot", "show"}:
+        return False
+    # simple phonetic-ish heuristics for "shadow" mishears
+    if t.startswith(("shad", "shod", "shedo", "chado", "sado", "sedo", "seto", "shud")):
+        return len(t) <= 7
+    # consonant skeleton similarity (sh d w)
+    consonants = re.sub(r"[aeiou]+", "", t)
+    return consonants in {"shdw", "shd", "sht", "std", "chdw", "stdw"}
 
 
 def split_for_tts(text: str) -> list[str]:
