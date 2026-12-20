@@ -56,6 +56,7 @@ from .config import (
     WHISPER_MODEL,
 )
 from .text import contains_wake_word, extract_command_after_wake, normalize_text, wake_match
+from .tools import route_tool
 from .tts import TTSSpeaker
 
 STOPPED = "stopped"
@@ -645,6 +646,19 @@ class ShadowController:
         elif not has_wake and not self.require_wake:
             command = normalize_text(text)
             has_wake = True
+
+        # Wake-word recovery: Whisper sometimes drops the leading "Shadow"
+        # (especially at low volume). A clear deterministic command such as
+        # "what is your time?" should still be answered instead of ignored.
+        if not has_wake and self.require_wake:
+            recovered = route_tool(text)
+            if recovered is not None:
+                command = normalize_text(text)
+                has_wake = True
+                self._emit(
+                    "log",
+                    f"[wake] wake word not heard; recovered deterministic command: {command}",
+                )
 
         if not has_wake:
             self._emit("mode", "Mode: always-on listening (waiting for 'Shadow')")

@@ -258,7 +258,10 @@ def run_suite(tmp: Path, include_llm: bool = True, keep: bool = False) -> int:
     fixtures = {
         "time": synthesize("Shadow, what time is it?", tmp / "time.wav"),
         "time_nowake": synthesize("what time is it?", tmp / "time_nowake.wav"),
+        "your_time": synthesize("What is your time?", tmp / "your_time.wav"),
+        "weather": synthesize("The weather is nice today.", tmp / "weather.wav"),
         "misheard": synthesize("Shatter, what is that time?", tmp / "misheard.wav"),
+        "misheard_time": synthesize("Shadow in the time.", tmp / "misheard_time.wav"),
         "wake_only": synthesize("Shadow", tmp / "wake_only.wav"),
         "remember": synthesize("Shadow, remember to buy milk.", tmp / "remember.wav"),
         "list": synthesize("Shadow, list my notes.", tmp / "list.wav"),
@@ -323,6 +326,21 @@ def run_suite(tmp: Path, include_llm: bool = True, keep: bool = False) -> int:
         res.check("misheard wake word accepted", logs is not None, "; ".join(heard_logs))
         res.check("misheard command routed to time tool", bool(re.search(r"It's \d{1,2}:\d{2} [AP]M", reply)), reply)
 
+        # ---- 2b) Garbled time phrase: "Shadow in the time." ----
+        print("\n[scenario] voice: Shadow in the time. (garbled time phrase on fast path)")
+        idx, say_idx = h.log_count(), len(h.say_entries())
+        h.wait_listening(timeout=8)
+        h.controller.follow_up_deadline = 0.0
+        h.feed_wav(fixtures["misheard_time"])
+        logs = h.wait_for_log(lambda l: l.startswith("[shadow "), idx, timeout=8)
+        first_say = h.wait_new_speech_started(say_idx, timeout=8)
+        h.wait_new_speech_done(say_idx, timeout=8)
+        h.wait_listening(timeout=8)
+        reply = (first_say or {}).get("text", "")
+        res.check("garbled 'in the time' answered via fast tool",
+                  logs is not None and "/fast_tool " in logs and bool(re.search(r"It's \d{1,2}:\d{2} [AP]M", reply)),
+                  logs or reply)
+
         # ---- 3) Follow-up window: a reply invites a natural follow-up ----
         print("\n[scenario] voice follow-up within window: what time is it? (no wake word)")
         idx, say_idx = h.log_count(), len(h.say_entries())
@@ -336,15 +354,29 @@ def run_suite(tmp: Path, include_llm: bool = True, keep: bool = False) -> int:
                   follow_line is not None and bool(first_say), (first_say or {}).get("text", ""))
 
         # ---- 3b) Outside the follow-up window the wake word is required ----
-        print("\n[scenario] voice: what time is it? (no wake word, follow-up expired)")
+        print("\n[scenario] voice: The weather is nice today. (no wake word, follow-up expired)")
         idx, say_idx = h.log_count(), len(h.say_entries())
         h.controller.follow_up_deadline = 0.0  # simulate the window expiring
-        h.feed_wav(fixtures["time_nowake"])
+        h.feed_wav(fixtures["weather"])
         ignored = h.wait_for_log(lambda l: l.startswith("[ignored"), idx, timeout=8)
         time.sleep(0.35)
-        res.check("no-wake speech ignored", ignored is not None, ignored or "")
+        res.check("no-wake chit-chat ignored", ignored is not None, ignored or "")
         res.check("ignored speech produced no TTS", not h.new_speech_started(say_idx))
         h.wait_listening(timeout=5)
+
+        # ---- 3c) Wake-word recovery for dropped "Shadow" on clear commands ----
+        print("\n[scenario] voice: What is your time? (wake dropped by STT; deterministic recovery)")
+        idx, say_idx = h.log_count(), len(h.say_entries())
+        h.controller.follow_up_deadline = 0.0
+        h.feed_wav(fixtures["your_time"])
+        recovered = h.wait_for_log(lambda l: "recovered deterministic command" in l, idx, timeout=8)
+        first_say = h.wait_new_speech_started(say_idx, timeout=8)
+        h.wait_new_speech_done(say_idx, timeout=8)
+        h.wait_listening(timeout=8)
+        reply = (first_say or {}).get("text", "")
+        res.check("dropped wake recovered for time command", recovered is not None, recovered or "")
+        res.check("recovered time command answered with TTS",
+                  bool(re.search(r"It's \d{1,2}:\d{2} [AP]M on ", reply)), reply)
 
         # ---- 4) Wake-only then paused command ----
         print("\n[scenario] voice: 'Shadow' -> pause -> 'what time is it?'")

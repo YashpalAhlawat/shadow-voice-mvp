@@ -17,6 +17,9 @@ chat, macOS `say` for text-to-speech. No API keys, no network calls at runtime
   (`Shado`, `Seto`, `Shadho`, `Shatter`, ...), while blocking real English
   words (`show`, `shall`, `sad`, ...).
 - **Wake-only pause**: say just `"Shadow"`, pause, then give the command.
+- **Wake-drop recovery**: if Whisper drops the leading "Shadow" on a clear
+  deterministic command (e.g. `"What is your time?"` or `"in the time"`), the
+  command is still answered immediately via the tool fast path.
 - **Natural follow-ups**: for a few seconds after a reply you can answer
   without repeating the wake word.
 - **Deterministic fast path** for time/date, notes, timers and short small
@@ -151,16 +154,17 @@ python verify_e2e.py --no-llm   # skip LLM + barge-in scenarios (fast)
 python verify_e2e.py --keep     # keep generated fixtures and logs
 ```
 
-Covered scenarios: wake + time fast path, misheard wake + phrasing, follow-up
-window, wake-word-required outside follow-up, wake-only then command, notes
+Covered scenarios: wake + time fast path, misheard wake + phrasing, garbled
+`"Shadow in the time."`, follow-up window, wake-word-required outside
+follow-up, dropped-wake deterministic recovery, wake-only then command, notes
 save/list, 1-second timer announcement, lazy LLM load + streaming joke,
 simulated speaker echo not self-interrupting, barge-in killing TTS mid-reply
 and answering the interrupting command, and real `say` synthesis.
 
-Last full run on Apple Silicon: **32/32 checks passed**, STT ~55 ms, fast-path
-thinking ~0.3 ms, ~840 ms wall from feed to TTS completion (mostly synthetic
-fixture playback), first LLM question (including one-time model load) ~2.4 s,
-peak RSS ~2.7 GB with the LLM loaded.
+Last full run on Apple Silicon: **35/35 checks passed** (26 checks in `--no-llm`),
+STT ~55–90 ms, fast-path thinking ~0.3 ms, ~0.8–1.2 s wall from feed to TTS
+completion (mostly synthetic fixture playback), first LLM question (including
+one-time model load) ~2.4–4.5 s, peak RSS ~1.9–2.7 GB with the LLM loaded.
 
 ## Tunables (environment variables)
 
