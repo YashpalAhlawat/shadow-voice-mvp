@@ -638,6 +638,8 @@ class RealtimeShadowApp:
         self.say_btn.pack(side="left")
         self.test_tts_btn = tk.Button(btns, text="Test Voice", width=10, command=self.test_voice)
         self.test_tts_btn.pack(side="left", padx=8)
+        self.sim_btn = tk.Button(btns, text="Simulate 'Shadow' Command", width=24, command=self.simulate_wake_command)
+        self.sim_btn.pack(side="left", padx=8)
 
         opts = tk.Frame(top)
         opts.pack(fill="x", pady=(4, 0))
@@ -795,6 +797,44 @@ class RealtimeShadowApp:
             except Exception as e:
                 self._status_threadsafe(f"TTS test failed: {e}")
                 self._log_threadsafe(f"[error] TTS test failed: {e}")
+        threading.Thread(target=run, daemon=True).start()
+
+    def simulate_wake_command(self) -> None:
+        """UI test helper: inject a sample 'Shadow, what time is it?' utterance through the same processing path."""
+        if not self.listening:
+            self._status_threadsafe("Click Start Always On first (simulation uses always-on mode).")
+            self._log_threadsafe("[system] simulation blocked: always-on mode is not active")
+            return
+        if self.agent.model is None:
+            self._status_threadsafe("Models are still loading. Please wait...")
+            return
+
+        def run():
+            try:
+                self._log_threadsafe("[system] simulating wake utterance: 'Shadow, what time is it?'")
+                self._status_threadsafe("Simulating wake-word command...")
+                sample = BASE_DIR / "sample_shadow_time.wav"
+                if not sample.exists():
+                    # generate sample audio using macOS say+afconvert
+                    aiff = BASE_DIR / "sample_shadow_time.aiff"
+                    subprocess.run(["say", "-o", str(aiff), "Shadow, what time is it?"], check=True, timeout=15)
+                    subprocess.run(["afconvert", str(aiff), str(sample), "-d", "LEI16@16000", "-c", "1"], check=True, timeout=15)
+                    try:
+                        aiff.unlink()
+                    except Exception:
+                        pass
+                sr, audio = wav.read(str(sample))
+                if hasattr(audio, 'ndim') and audio.ndim > 1:
+                    audio = audio[:, 0]
+                audio = audio.astype(np.int16)
+                dur_ms = int(len(audio) / sr * 1000)
+                self._mode_threadsafe("Mode: processing simulated utterance...")
+                # Run through the SAME processing path used by always-on listener
+                self._process_utterance(audio, dur_ms)
+            except Exception as e:
+                self._status_threadsafe(f"Simulation failed: {e}")
+                self._log_threadsafe(f"[error] simulation failed: {e}")
+
         threading.Thread(target=run, daemon=True).start()
 
     # ---------- Audio capture ----------
